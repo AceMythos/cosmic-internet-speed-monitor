@@ -13,7 +13,7 @@ say() { printf '\n==> %s\n' "$1"; }
 
 if ! command -v cargo >/dev/null 2>&1; then
     printf 'error: cargo was not found.\n\n'
-    printf 'Install Rust 1.85 or newer first:\n'
+    printf 'Install Rust 1.93 or newer first:\n'
     printf '  curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh\n'
     printf '  source "$HOME/.cargo/env"\n'
     exit 1

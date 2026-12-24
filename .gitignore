@@ -1,3 +1,4 @@
 target/
 .foglamp/
+.flatpak-builder/
 session.md

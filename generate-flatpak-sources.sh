@@ -1,31 +1,34 @@
 #!/bin/bash
 # Generate cargo-sources.json for Flatpak builds
-# Requires: python3, flatpak-builder-tools (or cargo-flatpak)
+# Requires: python3 and flatpak-cargo-generator (flatpak-builder-tools)
 
-set -e
+set -euo pipefail
 
 echo "Generating cargo-sources.json..."
 
-# Method 1: Using flatpak-cargo-generator (recommended)
-if command -v flatpak-cargo-generator.py &> /dev/null; then
-    flatpak-cargo-generator.py -o cargo-sources.json Cargo.lock
-    echo "Generated with flatpak-cargo-generator.py"
-    exit 0
-fi
+for generator in \
+    flatpak-cargo-generator \
+    flatpak-cargo-generator.py \
+    "$HOME/.local/bin/flatpak-cargo-generator" \
+    "$HOME/.local/bin/flatpak-cargo-generator.py"; do
+    if command -v "$generator" >/dev/null 2>&1; then
+        "$generator" Cargo.lock -o cargo-sources.json
+        echo "Generated with $generator"
+        exit 0
+    fi
+done
 
-# Method 2: Using the script from flatpak-builder-tools
 if [ -f /usr/share/flatpak-builder-tools/cargo/flatpak-cargo-generator.py ]; then
-    python3 /usr/share/flatpak-builder-tools/cargo/flatpak-cargo-generator.py -o cargo-sources.json Cargo.lock
+    python3 /usr/share/flatpak-builder-tools/cargo/flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json
     echo "Generated with flatpak-builder-tools"
     exit 0
 fi
 
-echo "ERROR: flatpak-cargo-generator.py not found."
+echo "ERROR: flatpak-cargo-generator not found."
 echo ""
-echo "Install it with:"
-echo "  git clone https://github.com/nickvdyck/flatpak-builder-tools.git"
-echo "  cd flatpak-builder-tools/cargo"
-echo "  sudo cp flatpak-cargo-generator.py /usr/local/bin/"
+echo "Install flatpak-builder-tools:"
+echo "  git clone https://github.com/flatpak/flatpak-builder-tools.git"
+echo "  install -Dm755 flatpak-builder-tools/cargo/flatpak-cargo-generator.py ~/.local/bin/flatpak-cargo-generator"
 echo ""
 echo "Or install the Fedora package:"
 echo "  sudo dnf install flatpak-builder-tools-cargo"

@@ -13,7 +13,7 @@
     </p>
   </description>
   <launchable type="desktop-id">io.github.AceMythos.cosmic-ext-applet-internet-speed-monitor.desktop</launchable>
-  <icon type="stock">network-transmit-receive-symbolic</icon>
+  <icon type="stock">io.github.AceMythos.cosmic-ext-applet-internet-speed-monitor.svg</icon>
   <categories><category>Utility</category></categories>
   <url type="homepage">https://github.com/AceMythos/cosmic-internet-speed-monitor</url>
   <developer id="io.github.acemythos"><name>AceMythos</name></developer>

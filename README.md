@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License">
   </a>
   <a href="https://www.rust-lang.org/">
-    <img src="https://img.shields.io/badge/rust-1.85%2B-dea584.svg?logo=rust" alt="Rust 1.85+">
+    <img src="https://img.shields.io/badge/rust-1.93%2B-dea584.svg?logo=rust" alt="Rust 1.93+">
   </a>
   <a href="https://github.com/pop-os/libcosmic">
     <img src="https://img.shields.io/badge/built%20with-libcosmic-48c9b0.svg" alt="Built with libcosmic">
@@ -33,10 +33,48 @@
 Tested on Pop!_OS 24.04 with a COSMIC session. Other distros running COSMIC
 should work, but are untested.
 
+### Flatpak
+
+Install `flatpak`, `flatpak-builder`, and the Flatpak SDK/base from Flathub:
+
+```sh
+sudo apt install flatpak flatpak-builder
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub com.system76.Cosmic.BaseApp//stable \
+    org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.rust-stable//25.08
+```
+
+Build and install the user-scope Flatpak from this folder:
+
+```sh
+flatpak-builder --user --install --force-clean .flatpak-builder \
+    io.github.AceMythos.cosmic-ext-applet-internet-speed-monitor.json
+```
+
+Restart the panel if the applet is not listed yet:
+
+```sh
+killall cosmic-panel
+```
+
+Then add **Internet Speed Monitor** from **COSMIC Settings → Desktop → Panel →
+Add applet**. Uninstall with:
+
+```sh
+flatpak uninstall --user io.github.AceMythos.cosmic-ext-applet-internet-speed-monitor
+```
+
+The Flatpak is sandboxed, so `iw` and `resolvectl` are not available inside it.
+Speeds, totals, IPv4/IPv6, gateway, interface, and Wi-Fi signal (from
+`/proc/net/wireless`) work. Wi-Fi SSID, link speed, and upstream DNS servers stay
+blank; DNS falls back to the local `127.0.0.53` stub.
+
+### Build from source
+
 The first build downloads and compiles every dependency, so give it a few
 minutes. Later builds are much faster.
 
-### 1. Install the tools
+#### 1. Install the tools
 
 Debian, Ubuntu, and Pop!_OS:
 
@@ -46,15 +84,15 @@ sudo apt install build-essential pkg-config libxkbcommon-dev iw
 
 `iw` is only needed for the Wi-Fi name, signal strength, and link speed.
 
-Now install Rust 1.85 or newer. Skip this if `cargo --version` already reports
-1.85 or newer:
+Now install Rust 1.93 or newer. Skip this if `cargo --version` already reports
+1.93 or newer:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 ```
 
-### 2. Download the code
+#### 2. Download the code
 
 ```sh
 git clone https://github.com/AceMythos/cosmic-internet-speed-monitor
@@ -64,7 +102,7 @@ cd cosmic-internet-speed-monitor
 No `git`? Download the ZIP with the green **Code** button on GitHub, extract it,
 then `cd` into the extracted folder.
 
-### 3. Build and install
+#### 3. Build and install
 
 ```sh
 ./install.sh
@@ -85,7 +123,7 @@ pkexec install -m 644 "$PWD/internet-speed-monitor.desktop" /usr/share/applicati
 
 </details>
 
-### 4. Add it to the panel
+#### 4. Add it to the panel
 
 Open **COSMIC Settings → Desktop → Panel → Add applet** and pick
 **Internet Speed Monitor**.
@@ -98,7 +136,7 @@ killall cosmic-panel
 
 The panel starts again on its own. If it does not, log out and back in.
 
-### If something does not work
+#### If something does not work
 
 | Problem | Fix |
 |---|---|
@@ -110,7 +148,7 @@ The panel starts again on its own. If it does not, log out and back in.
 | Speed stays at zero | Open the applet and check that **Interface** picked the right adapter. |
 | Quota light stays ⚪ | The light needs a patched KDE Connect to show green. Without it, 5G stays hollow and LTE shows red. See [Quota light](#quota-light-paired-phone-only). |
 
-### Uninstall
+#### Uninstall
 
 ```sh
 ./uninstall.sh

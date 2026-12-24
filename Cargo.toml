@@ -2,7 +2,7 @@
 name = "internet-speed-monitor"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.93"
 description = "A COSMIC desktop applet for live internet speed and data usage"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/AceMythos/cosmic-internet-speed-monitor"
@@ -20,7 +20,6 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic.git"
-rev = "20dfd7c236208930634881ec52d22e7a353206dd"
 features = [
     "applet",
     "applet-token",
