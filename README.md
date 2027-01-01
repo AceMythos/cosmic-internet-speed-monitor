@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/Screenshot_2026-10-24_22-38-14.png" alt="Internet Speed Monitor in COSMIC panel" width="720">
+  <img src="screenshots/Screenshot_2027-01-01_10-39-47.png" alt="Internet Speed Monitor popup" width="360">
 </p>
 
 <h1 align="center">Internet Speed Monitor</h1>
@@ -22,9 +22,7 @@
 
 ## Screenshots
 
-| Main view | Monthly summary | Settings |
-|---|---|---|
-| ![Main applet popdown](screenshots/Screenshot_2026-10-24_22-29-16.png) | ![Popdown with Monthly Summary expanded](screenshots/Screenshot_2026-10-24_22-30-29.png) | ![Settings with the panel style menu open](screenshots/Screenshot_2026-10-24_22-29-45.png) |
+![Internet Speed Monitor popup](screenshots/Screenshot_2027-01-01_10-39-47.png)
 
 ---
 
@@ -171,39 +169,44 @@ rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/com.github.AceMythos.InternetSpeedM
 
 ## Features
 
-- **Live speeds** — Download/upload rate in the panel, updated once a second by default
-- **Quota light** — Green circle: a live reading matches the Jio unlimited rule · red diamond: burning daily quota (blinks) · hollow circle: unknown, offline, or stale
-- **Panel styles** — Compact text, Standard with a rolling sparkline, Detailed with today's total
-- **Hourly sparkline** — Activity graph for the current day with a live "now" marker
-- **Monthly bar chart** — Per-day totals with highest, average, and lowest active day. Click any bar to see its value
+- **Live speeds** — Colored ↓ download and ↑ upload rates in the panel and popup, updated once a second by default
+- **60-second traffic graph** — Download and upload history in the popup with shaded curves, a "Now" endpoint, and 60s ago / 30s / Now labels
+- **Sections** — Today, This month, Phone quota, Network, and Settings open one at a time; Settings has its own back button
+- **Panel styles** — Compact text, Standard adds a 60-second sparkline, Detailed adds today's total
+- **Today** — Hourly bar chart with a current-hour marker and peak hour. Click a bar to see that hour's total
+- **Monthly bar chart** — Per-day totals with highest day, daily average over elapsed days, lowest active day, and last month's total. Click any bar to see its value
 - **Connection details** — IPv4, IPv6, gateway, DNS, interface, signal, link speed, and session duration. Copy the interface and address fields
-- **Wi-Fi info** — SSID, signal strength, link speed
-- **Configurable** — Refresh interval, speed units (bps/bytes), panel preset, interface, data retention (7, 15, 30, 60, or 90 days)
-- **Reset** — Clear today's or this month's stats, with confirmation
+- **Wi-Fi info** — Header shows the SSID and interface; Network details show signal strength and link speed
+- **Quota light** — Green circle: a live reading matches the Jio unlimited rule · red diamond: burning daily quota (blinks) · hollow circle: unknown, offline, or stale
+- **Configurable** — Refresh interval, speed units (bps/bytes), panel preset, interface, data retention (7, 15, 30, 60, or 90 days), quota notifications
+- **Reset** — Clear today's or this month's stats from Settings, with confirmation
 
 ## Configuration
 
 | Setting | Default | Description |
 |---|---|---|
-| Refresh | 1 s | How often to poll the network interface |
+| Refresh | 1 s | How often to poll the network interface: 500 ms, 1 s, 2 s, 5 s, or 10 s |
 | Units | bps | Bits per second or bytes per second |
-| Panel style | Compact | Compact text, Standard adds a sparkline, Detailed adds today's total |
+| Panel style | Compact | Compact text, Standard adds the 60-second sparkline, Detailed adds today's total |
 | Interface | auto | Which interface to monitor |
 | Keep data | 30 days | Days to keep, including today: 7, 15, 30, 60, or 90 |
 | Quota notifications | On | Notify when the verdict becomes unlimited or burning |
 
 ## Quota light (paired phone only)
 
-The applet draws one symbol next to the speeds in the panel. Open the applet for
-detail.
+The applet draws one symbol next to the speeds in the panel and repeats it on
+the **Phone quota** row in the popup. Open the row for detail.
 
-| Panel symbol | Color | Means |
-|---|---|---|
-| `●` | Green | Unlimited data — a live `5G SA n78` reading matches the Jio rule |
-| `◆` | Red | Burning your daily quota — the diamond blinks |
-| `○` | Amber | Unknown, offline, or stale — see below |
+| Panel symbol | Color | Popup status | Means |
+|---|---|---|---|
+| `●` | Green | Unlimited | Unlimited data — a live `5G SA n78` reading matches the Jio rule |
+| `◆` | Red | Using quota | Burning your daily quota — the diamond blinks |
+| `○` | Amber | Band unknown / Offline | Unknown, offline, or stale — see below |
 
-The hero screenshot at the top shows the `○` state.
+The **Phone quota** row and panel symbol appear once the applet has received a
+reading from the phone.
+
+The hero screenshot at the top shows the `○` state with **Band unknown**.
 
 **The green rule is tuned for Jio.** Jio treats 5G SA on n78 as unlimited, so
 that is the only reading that turns the dot green. On another carrier the same
@@ -221,8 +224,8 @@ unless a live reading carried all three tokens.
 
 If the phone stops answering — it sleeps, drops off the network, or KDE Connect
 quits — the applet keeps the last reading but marks it **stale**. A stale
-reading drops to the hollow circle, so a quiet phone cannot leave a false green
-dot in your panel. Stale is not the same as live.
+reading drops to the hollow circle and the **Offline** status, so a quiet phone
+cannot leave a false green dot in your panel. Stale is not the same as live.
 
 Needs [a patched KDE Connect app](https://github.com/AceMythos/kdeconnect-android)
 on the phone. Without the patch the reading carries no band: the light stays
@@ -276,6 +279,14 @@ see [BUILD.md](BUILD.md).
 ```sh
 cargo build --release --locked
 ```
+
+## Releases
+
+Versioned releases are published on the
+[GitHub Releases](https://github.com/AceMythos/cosmic-internet-speed-monitor/releases)
+page, along with source archives for each tag. The current release is
+[v0.2.0](https://github.com/AceMythos/cosmic-internet-speed-monitor/releases/tag/v0.2.0).
+Releases contain source archives; there are no prebuilt binaries.
 
 ## Logs
 

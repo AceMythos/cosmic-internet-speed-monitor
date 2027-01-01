@@ -43,8 +43,7 @@
         {
           "type": "git",
           "url": "https://github.com/AceMythos/cosmic-internet-speed-monitor.git",
-          "tag": "v0.1.1",
-          "commit": "15b0adf29e9e6472ba31025dd43fce5769f4d676"
+          "tag": "v0.2.0"
         },
         "cargo-sources.json"
       ]

@@ -18,5 +18,8 @@
   <url type="homepage">https://github.com/AceMythos/cosmic-internet-speed-monitor</url>
   <developer id="io.github.acemythos"><name>AceMythos</name></developer>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.1.1" date="2026-11-16"/></releases>
+  <releases>
+    <release version="0.2.0" date="2027-01-01"/>
+    <release version="0.1.1" date="2026-11-16"/>
+  </releases>
 </component>

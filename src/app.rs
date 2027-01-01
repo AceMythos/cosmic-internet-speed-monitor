@@ -8,7 +8,7 @@ use crate::cellular;
 use cosmic::app::Core;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::platform_specific::shell::commands::popup::{destroy_popup, get_popup};
-use cosmic::iced::widget::canvas::{Canvas, Frame, Geometry};
+use cosmic::iced::widget::canvas::{Canvas, Frame, Geometry, Path, Stroke};
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Color, Length, Limits, Point, Rectangle, Subscription};
 use cosmic::widget::{self, button, settings, text};
@@ -32,8 +32,67 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Refresh gateway/DNS/Wi-Fi details while the popup is open.
 const NET_INFO_REFRESH: Duration = Duration::from_secs(10);
 
-/// Number of speed samples kept for the panel sparkline.
-const PANEL_SAMPLES: usize = 60;
+const HISTORY: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic::Application;
+
+    #[test]
+    fn history_tracks_elapsed_time_and_both_directions() {
+        let mut app = AppModel::default();
+        let start = Instant::now();
+        for n in 0..=120 {
+            app.record_sample(start + Duration::from_millis(500 * n), 5., 3.);
+        }
+        assert_eq!(app.samples.len(), 121);
+        app.record_sample(start + Duration::from_secs(65), 9., 2.);
+        assert_eq!(
+            app.samples.front().unwrap().at,
+            start + Duration::from_secs(5)
+        );
+        let last = app.samples.back().unwrap();
+        assert_eq!((last.down, last.up), (9., 2.));
+    }
+
+    #[test]
+    fn leaving_settings_cancels_reset() {
+        let mut app = AppModel::default();
+        let _ = app.update(Message::ToggleSection(Section::Settings));
+        let _ = app.update(Message::ResetToday);
+        assert_eq!(app.pending_reset, Some(ResetAction::Today));
+        let _ = app.update(Message::ToggleSection(Section::Settings));
+        assert_eq!(app.section, None);
+        assert_eq!(app.pending_reset, None);
+    }
+
+    #[test]
+    fn stale_quota_is_never_presented_as_unlimited() {
+        let mut app = AppModel::default();
+        app.cellular.live = true;
+        app.cellular.quota = cellular::Quota::Unlimited;
+        assert_eq!(app.quota_description().0, "Unlimited");
+        let _ = app.update(Message::CellularLoaded(None));
+        assert_eq!(app.quota_description().0, "Offline");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Today,
+    Month,
+    Phone,
+    Network,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    at: Instant,
+    down: f64,
+    up: f64,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NetworkInfo {
@@ -76,9 +135,7 @@ pub struct AppModel {
 
     prev_sample: Option<(HashMap<String, InterfaceStats>, Instant)>,
 
-    monthly_expanded: bool,
-    details_expanded: bool,
-    settings_expanded: bool,
+    section: Option<Section>,
     settings_iface_opts: Vec<String>,
 
     last_tick: Instant,
@@ -95,8 +152,7 @@ pub struct AppModel {
     session_start: Option<Instant>,
     last_retention_date: Option<NaiveDate>,
 
-    /// Recent total throughput samples for the panel sparkline.
-    panel_samples: VecDeque<f64>,
+    samples: VecDeque<Sample>,
 
     /// Persistence is debounced and serialized: one write in flight at a time.
     last_save: Instant,
@@ -151,9 +207,7 @@ impl Default for AppModel {
             last_month_rx: 0,
             last_month_tx: 0,
             prev_sample: None,
-            monthly_expanded: false,
-            details_expanded: false,
-            settings_expanded: false,
+            section: None,
             settings_iface_opts: Vec::new(),
             last_tick: Instant::now(),
             gateway: String::new(),
@@ -166,7 +220,7 @@ impl Default for AppModel {
             is_wireless: false,
             session_start: None,
             last_retention_date: None,
-            panel_samples: VecDeque::with_capacity(PANEL_SAMPLES),
+            samples: VecDeque::new(),
             last_save: Instant::now() - SAVE_INTERVAL,
             save_in_flight: false,
             save_pending: false,
@@ -191,13 +245,11 @@ pub enum Message {
     Tick,
     ConfigChanged(Config),
     StatsLoaded(Vec<storage::DailyRecord>),
-    ToggleMonthly,
-    ToggleDetails,
+    ToggleSection(Section),
     SetRefreshInterval(u64),
     SetPanelPreset(usize),
     SetSpeedUnits(usize),
     SetNetworkInterface(usize),
-    ToggleSettings,
     SetDataRetentionDays(usize),
     SetNotifications(bool),
     ResetToday,
@@ -269,10 +321,17 @@ impl cosmic::Application for AppModel {
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
-        let mut row: Vec<Element<Message>> = vec![text::monotext(self.format_panel_speed()).into()];
+        let (down, up) = self.format_panel_speed();
+        let colors = traffic_colors(cosmic::theme::is_dark());
+        let mut row: Vec<Element<Message>> = vec![
+            text::body("↓").class(colors[0]).into(),
+            text::monotext(down).into(),
+            text::body("↑").class(colors[1]).into(),
+            text::monotext(up).into(),
+        ];
 
         if matches!(self.config.panel_preset.as_str(), "standard" | "detailed") {
-            row.push(self.panel_sparkline());
+            row.push(self.traffic_graph(true));
         }
 
         if self.config.panel_preset == "detailed" {
@@ -295,58 +354,68 @@ impl cosmic::Application for AppModel {
     }
 
     fn view_window(&self, _id: Id) -> Element<'_, Self::Message> {
-        let mut col: Vec<Element<Message>> = vec![self.live_speed_card()];
-
-        if self.no_interface {
-            col.push(card(
-                widget::column![
-                    text::heading("No network interface"),
-                    text::body("No usable interface in /proc/net/dev. Retrying automatically."),
-                ]
-                .spacing(6)
-                .into(),
-            ));
+        let divider = || widget::container(widget::divider::horizontal::default()).padding([5, 12]);
+        let mut col = widget::column![];
+        if self.section == Some(Section::Settings) {
+            col = col
+                .push(
+                    button::custom(
+                        widget::row![
+                            widget::icon::from_name("go-previous-symbolic").size(18),
+                            text::heading("Settings")
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(12)
+                    .class(cosmic::theme::Button::MenuItem)
+                    .on_press(Message::ToggleSection(Section::Settings)),
+                )
+                .push(divider())
+                .push(self.settings_view());
         } else {
-            col.push(self.today_card());
-
-            col.push(self.expander(
-                "This month",
-                Some(volume_str(self.this_month_rx + self.this_month_tx)),
-                self.monthly_expanded,
-                Message::ToggleMonthly,
-                monthly_content(
-                    &self.records,
-                    self.this_month_rx,
-                    self.this_month_tx,
-                    self.last_month_rx,
-                    self.last_month_tx,
-                    self.selected_monthly_bar,
-                ),
-            ));
-
-            if self.cellular_at.is_some() {
-                col.push(self.cellular_section());
+            if self.no_interface {
+                col = col.push(
+                    widget::column![
+                        text::heading("No network interface"),
+                        text::body("Retrying automatically…")
+                    ]
+                    .spacing(6)
+                    .padding(12),
+                );
+            } else {
+                col = col.push(self.live_speed());
             }
-
-            col.push(self.expander(
-                "Network",
-                self.network_summary(),
-                self.details_expanded,
-                Message::ToggleDetails,
-                self.connection_details_content(),
-            ));
+            col = col
+                .push(divider())
+                .push(self.section_row(Section::Today))
+                .push(self.section_row(Section::Month))
+                .push(divider());
+            if self.cellular_at.is_some() {
+                col = col.push(self.section_row(Section::Phone));
+            }
+            if !self.no_interface {
+                col = col.push(self.section_row(Section::Network));
+            }
+            if self.cellular_at.is_some() || !self.no_interface {
+                col = col.push(divider());
+            }
+            col = col.push(self.section_row(Section::Settings));
         }
-
-        col.push(self.expander(
-            "Settings",
-            None,
-            self.settings_expanded,
-            Message::ToggleSettings,
-            self.settings_view(),
-        ));
-
-        let content = widget::column::with_children(col).spacing(8).padding(8);
-        self.core.applet.popup_container(content).into()
+        let content =
+            widget::container(widget::scrollable::vertical(col.padding(8)).height(Length::Shrink))
+                .width(Length::Fill)
+                .max_height(680);
+        self.core
+            .applet
+            .popup_container(content)
+            .limits(
+                Limits::NONE
+                    .min_width(396.)
+                    .max_width(396.)
+                    .max_height(680.),
+            )
+            .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -368,6 +437,8 @@ impl cosmic::Application for AppModel {
     fn update(&mut self, message: Self::Message) -> Task<Action<Self::Message>> {
         match message {
             Message::TogglePopup => {
+                self.section = None;
+                self.pending_reset = None;
                 return if let Some(popup_id) = self.popup.take() {
                     destroy_popup(popup_id)
                 } else {
@@ -465,6 +536,7 @@ impl cosmic::Application for AppModel {
                         self.session_start = None;
                         self.connection_duration.clear();
                         self.prev_sample = None;
+                        self.samples.clear();
                         self.last_tick = now;
                         return Task::batch(tasks);
                     }
@@ -486,6 +558,7 @@ impl cosmic::Application for AppModel {
                     self.session_start = None;
                     self.connection_duration.clear();
                     self.prev_sample = None;
+                    self.samples.clear();
                     self.last_tick = now;
                     return Task::batch(tasks);
                 }
@@ -495,6 +568,10 @@ impl cosmic::Application for AppModel {
                     // time made the popup report applet uptime as connection
                     // uptime after every switch.
                     self.interface.clone_from(&interface);
+                    self.samples.clear();
+                    self.rx_speed = 0.;
+                    self.tx_speed = 0.;
+                    self.is_wireless = backend::is_wireless(&interface);
                     self.session_start = Some(now);
                     self.prev_sample = None;
                     self.last_net_refresh = None;
@@ -536,10 +613,7 @@ impl cosmic::Application for AppModel {
                         self.rx_speed = rx;
                         self.tx_speed = tx;
 
-                        self.panel_samples.push_back(rx + tx);
-                        if self.panel_samples.len() > PANEL_SAMPLES {
-                            self.panel_samples.pop_front();
-                        }
+                        self.record_sample(now, rx, tx);
 
                         let records = std::mem::take(&mut self.records);
                         let records = storage::update_today(records, rx_diff, tx_diff);
@@ -589,14 +663,11 @@ impl cosmic::Application for AppModel {
                     return self.maybe_save(true);
                 }
             }
-            Message::ToggleMonthly => {
-                self.monthly_expanded = !self.monthly_expanded;
-            }
-            Message::ToggleDetails => {
-                self.details_expanded = !self.details_expanded;
-            }
-            Message::ToggleSettings => {
-                self.settings_expanded = !self.settings_expanded;
+            Message::ToggleSection(section) => {
+                self.section = (self.section != Some(section)).then_some(section);
+                self.pending_reset = None;
+                self.selected_today_bar = None;
+                self.selected_monthly_bar = None;
             }
             Message::SetRefreshInterval(val) => {
                 self.config.refresh_interval = val;
@@ -747,7 +818,7 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
-    fn format_panel_speed(&self) -> String {
+    fn format_panel_speed(&self) -> (String, String) {
         let units = &self.config.speed_units;
         let precision = match self.config.panel_preset.as_str() {
             "standard" => Some(1),
@@ -757,7 +828,7 @@ impl AppModel {
         let rx = Self::format_compact_speed(self.rx_speed, units, precision);
         let tx = Self::format_compact_speed(self.tx_speed, units, precision);
 
-        format!("↓{} | ↑{}", rx, tx)
+        (rx, tx)
     }
 
     fn format_compact_speed(value_bps: f64, units: &str, precision: Option<usize>) -> String {
@@ -832,32 +903,63 @@ impl AppModel {
         })
     }
 
-    fn live_speed_card(&self) -> Element<'_, Message> {
-        let units = &self.config.speed_units;
-        let (down, up) = if self.no_interface {
-            ("—".to_string(), "—".to_string())
-        } else {
-            (
-                Self::format_compact_speed(self.rx_speed, units, Some(1)),
-                Self::format_compact_speed(self.tx_speed, units, Some(1)),
-            )
-        };
-
-        card(
-            widget::row![
-                widget::column![text::caption("↓ DOWN"), text::title3(down)].spacing(2),
-                widget::Space::new().width(Length::Fill),
-                widget::column![text::caption("↑ UP"), text::title3(up)]
-                    .spacing(2)
-                    .align_x(Alignment::End),
+    fn live_speed(&self) -> Element<'_, Message> {
+        let colors = traffic_colors(cosmic::theme::is_dark());
+        let rate = |label: &'static str, speed, color: Color, alignment| {
+            let formatted = Self::format_compact_speed(speed, &self.config.speed_units, Some(2));
+            let (value, unit) = formatted.split_once(' ').unwrap_or((&formatted, ""));
+            widget::column![
+                text::body(label).class(color),
+                widget::row![
+                    text::title2(value.to_owned()).size(if value.len() > 5 { 24 } else { 29 }),
+                    text::body(unit.to_owned())
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
             ]
-            .align_y(Alignment::Center)
-            .into(),
-        )
+            .align_x(alignment)
+            .spacing(3)
+        };
+        let name = if self.is_wireless && !self.ssid.is_empty() {
+            &self.ssid
+        } else {
+            &self.interface
+        };
+        widget::column![
+            widget::row![
+                widget::icon::from_name(self.network_icon()).size(19),
+                text::heading(name.as_str()).width(Length::Fill),
+                text::caption(if name == &self.interface {
+                    ""
+                } else {
+                    self.interface.as_str()
+                })
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            widget::row![
+                rate("↓ Download", self.rx_speed, colors[0], Alignment::Start),
+                widget::Space::new().width(Length::Fill),
+                rate("↑ Upload", self.tx_speed, colors[1], Alignment::End)
+            ],
+            widget::column![
+                self.traffic_graph(false),
+                widget::row![
+                    text::caption("60s ago"),
+                    widget::Space::new().width(Length::Fill),
+                    text::caption("30s"),
+                    widget::Space::new().width(Length::Fill),
+                    text::caption("Now")
+                ]
+            ]
+            .spacing(4)
+        ]
+        .padding(12)
+        .spacing(16)
+        .into()
     }
 
-    fn today_card(&self) -> Element<'_, Message> {
-        let total = self.today_rx + self.today_tx;
+    fn today_content(&self) -> Element<'_, Message> {
         let now = Local::now();
         let today_key = format!("{:04}-{:02}-{:02}", now.year(), now.month(), now.day());
         let hourly: Vec<f64> = self
@@ -885,12 +987,6 @@ impl AppModel {
             .map(|(idx, _)| idx);
 
         let mut content = widget::column![
-            widget::row![
-                text::heading("Today"),
-                widget::Space::new().width(Length::Fill),
-                text::title3(volume_str(total)),
-            ]
-            .align_y(Alignment::Center),
             text::caption(format!(
                 "↓ {}   ↑ {}",
                 volume_str(self.today_rx),
@@ -908,15 +1004,32 @@ impl AppModel {
             )));
         }
 
-        card(content.into())
+        content.padding([0, 12, 8, 12]).into()
     }
 
-    fn panel_sparkline(&self) -> Element<'_, Message> {
-        let bars: Vec<f64> = self.panel_samples.iter().copied().collect();
-        Canvas::<MiniSparkline, Message, cosmic::Theme>::new(MiniSparkline { bars })
-            .width(Length::Fixed(44.0))
-            .height(Length::Fixed(18.0))
-            .into()
+    fn record_sample(&mut self, at: Instant, down: f64, up: f64) {
+        self.samples.push_back(Sample { at, down, up });
+        while self
+            .samples
+            .front()
+            .is_some_and(|s| at.duration_since(s.at) > HISTORY)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    fn traffic_graph(&self, compact: bool) -> Element<'_, Message> {
+        Canvas::<TrafficGraph, Message, cosmic::Theme>::new(TrafficGraph {
+            samples: &self.samples,
+            compact,
+        })
+        .width(if compact {
+            Length::Fixed(46.)
+        } else {
+            Length::Fill
+        })
+        .height(Length::Fixed(if compact { 18. } else { 108. }))
+        .into()
     }
 
     fn quota_dot(&self) -> Element<'_, Message> {
@@ -956,29 +1069,47 @@ impl AppModel {
             .into()
     }
 
-    fn network_summary(&self) -> Option<String> {
-        let conn_type = if self.is_wireless {
-            "Wi-Fi"
+    fn network_icon(&self) -> &'static str {
+        if self.is_wireless {
+            "network-wireless-symbolic"
         } else {
-            "Ethernet"
-        };
-        if self.is_wireless && !self.ssid.is_empty() {
-            Some(format!("{conn_type} · {}", self.ssid))
-        } else if !self.interface.is_empty() {
-            Some(format!("{conn_type} · {}", self.interface))
-        } else {
-            Some(conn_type.to_string())
+            "network-wired-symbolic"
         }
     }
 
-    fn expander<'a>(
-        &self,
-        title: &'a str,
-        summary: Option<String>,
-        expanded: bool,
-        toggle: Message,
-        inner: Element<'a, Message>,
-    ) -> Element<'a, Message> {
+    fn section_row(&self, section: Section) -> Element<'_, Message> {
+        let expanded = self.section == Some(section);
+        let (title, symbol, summary) = match section {
+            Section::Today => (
+                "Today",
+                "accessories-clock-symbolic",
+                volume_str(self.today_rx + self.today_tx),
+            ),
+            Section::Month => (
+                "This month",
+                "office-calendar-symbolic",
+                volume_str(self.this_month_rx + self.this_month_tx),
+            ),
+            Section::Phone => ("Phone quota", "", self.quota_description().0.to_owned()),
+            Section::Network => (
+                "Network",
+                self.network_icon(),
+                String::from(if self.is_wireless {
+                    "Wi-Fi"
+                } else {
+                    "Ethernet"
+                }),
+            ),
+            Section::Settings => ("Settings", "preferences-system-symbolic", String::new()),
+        };
+        let leading: Element<Message> = if section == Section::Phone {
+            widget::container(self.quota_dot())
+                .width(Length::Fixed(19.))
+                .align_x(Alignment::Center)
+                .into()
+        } else {
+            widget::icon::from_name(symbol).size(19).into()
+        };
         let icon = widget::icon::from_name(if expanded {
             "go-down-symbolic"
         } else {
@@ -986,64 +1117,68 @@ impl AppModel {
         })
         .size(16);
 
-        let mut header_row = widget::row![
-            text::heading(title),
+        let header_row = widget::row![
+            leading,
+            text::body(title),
             widget::Space::new().width(Length::Fill),
+            text::heading(summary),
+            icon
         ]
+        .spacing(10)
         .align_y(Alignment::Center);
 
-        if let Some(summary) = summary {
-            header_row = header_row.push(text::caption(summary));
-        }
-        header_row = header_row.push(icon);
-
         let header = button::custom(header_row)
-            .on_press(toggle)
+            .on_press(Message::ToggleSection(section))
             .padding(12)
             .width(Length::Fill)
-            .class(cosmic::theme::Button::Text);
+            .class(cosmic::theme::Button::MenuItem);
 
         let mut content = widget::column![header].spacing(0);
         if expanded {
-            content = content.push(inner);
+            let details = match section {
+                Section::Today => self.today_content(),
+                Section::Month => monthly_content(
+                    &self.records,
+                    self.this_month_rx,
+                    self.this_month_tx,
+                    self.last_month_rx,
+                    self.last_month_tx,
+                    self.selected_monthly_bar,
+                ),
+                Section::Network => self.connection_details_content(),
+                Section::Phone => self.cellular_section(),
+                Section::Settings => return content.into(),
+            };
+            content = content.push(details);
         }
 
-        widget::container(content)
-            .class(cosmic::theme::Container::Card)
-            .padding([0, 0, 4, 0])
-            .into()
+        content.into()
     }
 
     /// Reports what the phone's radio is doing and whether that draws from the
     /// daily allowance. States we cannot resolve are shown as such rather than
     /// being guessed at, because a wrong "unlimited" here costs real quota.
-    fn cellular_section(&self) -> Element<'_, Message> {
+    fn quota_description(&self) -> (&'static str, &'static str) {
         let quota = if self.cellular.live {
             self.cellular.quota
         } else {
             cellular::Quota::Disconnected
         };
-        let (status, advice) = match quota {
-            cellular::Quota::Unlimited => {
-                ("Unlimited data", "No daily quota is being used right now")
-            }
-            cellular::Quota::Burning => (
-                "Using daily quota",
-                "Data counts against your daily allowance",
-            ),
+        match quota {
+            cellular::Quota::Unlimited => ("Unlimited", "No daily quota is being used right now"),
+            cellular::Quota::Burning => ("Using quota", "Data counts against your daily allowance"),
             cellular::Quota::UnknownBand => {
                 ("Band unknown", "Cannot confirm whether this is unlimited")
             }
-            cellular::Quota::Disconnected => (
-                "Phone not connected",
-                "Start KDE Connect on your phone to see this",
-            ),
-        };
+            cellular::Quota::Disconnected => {
+                ("Offline", "Start KDE Connect on your phone to see this")
+            }
+        }
+    }
 
+    fn cellular_section(&self) -> Element<'_, Message> {
+        let (_, advice) = self.quota_description();
         let mut content = widget::column![
-            widget::row![self.quota_dot(), text::heading(status)]
-                .spacing(6)
-                .align_y(Alignment::Center),
             text::body(advice),
             text::caption(format!("Link: {}", self.cellular.label())),
         ]
@@ -1060,7 +1195,7 @@ impl AppModel {
             content = content.push(text::caption(note));
         }
 
-        card(content.into())
+        content.padding([0, 12, 8, 12]).into()
     }
 
     fn connection_details_content(&self) -> Element<'_, Message> {
@@ -1173,6 +1308,7 @@ impl AppModel {
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
+        let control_width = Length::Fixed(164.);
         let presets: &[&str] = &["Compact", "Standard", "Detailed"];
         let preset_vals: &[&str] = &["compact", "standard", "detailed"];
         let unit_opts: &[&str] = &["Bits (bps)", "Bytes (B/s)"];
@@ -1234,10 +1370,10 @@ impl AppModel {
         } else {
             widget::row![
                 button::custom(text::body("Reset today"))
-                    .class(cosmic::theme::Button::Destructive)
+                    .class(cosmic::theme::Button::Text)
                     .on_press(Message::ResetToday),
                 button::custom(text::body("Reset month"))
-                    .class(cosmic::theme::Button::Destructive)
+                    .class(cosmic::theme::Button::Text)
                     .on_press(Message::ResetMonthly),
             ]
             .spacing(8)
@@ -1247,17 +1383,20 @@ impl AppModel {
         widget::column![
             settings::item(
                 "Panel style",
-                widget::dropdown::dropdown(presets, preset_idx, Message::SetPanelPreset),
+                widget::dropdown::dropdown(presets, preset_idx, Message::SetPanelPreset)
+                    .width(control_width),
             ),
             settings::item(
                 "Units",
-                widget::dropdown::dropdown(unit_opts, units_idx, Message::SetSpeedUnits),
+                widget::dropdown::dropdown(unit_opts, units_idx, Message::SetSpeedUnits)
+                    .width(control_width),
             ),
             settings::item(
                 "Refresh",
                 widget::dropdown::dropdown(refresh_labels, refresh_idx, move |idx| {
                     Message::SetRefreshInterval(refresh_vals[idx])
-                }),
+                })
+                .width(control_width),
             ),
             settings::item(
                 "Interface",
@@ -1265,19 +1404,22 @@ impl AppModel {
                     self.settings_iface_opts.as_slice(),
                     iface_idx,
                     Message::SetNetworkInterface,
-                ),
+                )
+                .width(control_width),
             ),
             settings::item(
                 "Keep data",
                 widget::dropdown::dropdown(retention_opts, retention_idx, |idx| {
                     Message::SetDataRetentionDays(idx)
-                }),
+                })
+                .width(control_width),
             ),
             settings::item(
                 "Quota notifications",
                 widget::toggler(self.config.notifications_enabled)
                     .on_toggle(Message::SetNotifications),
             ),
+            widget::divider::horizontal::default(),
             reset_controls,
         ]
         .spacing(8)
@@ -1288,12 +1430,15 @@ impl AppModel {
 
 // ── Free functions ──────────────────────────────────────────────────────────
 
-fn card<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
-    widget::container(content)
-        .class(cosmic::theme::Container::Card)
-        .padding(12)
-        .width(Length::Fill)
-        .into()
+fn traffic_colors(dark: bool) -> [Color; 2] {
+    if dark {
+        [
+            Color::from_rgb8(128, 244, 218),
+            Color::from_rgb8(255, 187, 150),
+        ]
+    } else {
+        [Color::from_rgb8(0, 103, 87), Color::from_rgb8(152, 60, 16)]
+    }
 }
 
 async fn fetch_network_info(interface: String) -> NetworkInfo {
@@ -1548,7 +1693,12 @@ fn monthly_content(
     );
     col = col.push(
         widget::row![
-            text::body("Avg / day").width(Length::Fill),
+            text::body(format!(
+                "Daily average · {} {}",
+                elapsed_days,
+                if elapsed_days == 1 { "day" } else { "days" }
+            ))
+            .width(Length::Fill),
             text::body(if avg > 0 {
                 volume_str(avg)
             } else {
@@ -1567,12 +1717,6 @@ fn monthly_content(
             })
         ]
         .padding([4, 12]),
-    );
-    col = col.push(
-        widget::container(text::caption(format!(
-            "Average uses {elapsed_days} elapsed day(s), not the full month."
-        )))
-        .padding([0, 12]),
     );
 
     let last_total = last_rx + last_tx;
@@ -1715,11 +1859,12 @@ impl cosmic::iced::widget::canvas::Program<Message, cosmic::Theme> for TodaySpar
     }
 }
 
-struct MiniSparkline {
-    bars: Vec<f64>,
+struct TrafficGraph<'a> {
+    samples: &'a VecDeque<Sample>,
+    compact: bool,
 }
 
-impl cosmic::iced::widget::canvas::Program<Message, cosmic::Theme> for MiniSparkline {
+impl cosmic::iced::widget::canvas::Program<Message, cosmic::Theme> for TrafficGraph<'_> {
     type State = ();
 
     fn update(
@@ -1741,23 +1886,88 @@ impl cosmic::iced::widget::canvas::Program<Message, cosmic::Theme> for MiniSpark
         _cursor: cosmic::iced::mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let n = self.bars.len();
-        if n == 0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+        let inset = if self.compact { 1. } else { 4. };
+        if bounds.width <= 2. * inset || bounds.height <= 2. * inset {
             return vec![frame.into_geometry()];
         }
-
-        let max = self.bars.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
-        let bar_width = bounds.width / n as f32;
-        let mut color: Color = theme.cosmic().accent_color().into();
-        color.a = 0.85;
-
-        for (i, &value) in self.bars.iter().enumerate() {
-            let bar_height = ((value / max) as f32 * (bounds.height - 1.0)).max(1.0);
-            frame.fill_rectangle(
-                Point::new(i as f32 * bar_width, bounds.height - bar_height),
-                cosmic::iced::Size::new((bar_width - 0.5).max(0.5), bar_height),
-                color,
+        let bottom = bounds.height - inset;
+        if !self.compact {
+            let mut guide: Color = theme.cosmic().background(theme.transparent).on.into();
+            guide.a = 0.15;
+            for i in 0..4 {
+                let y = inset + (bottom - inset) * i as f32 / 3.;
+                for x in (0..bounds.width as usize).step_by(7) {
+                    frame.fill_rectangle(
+                        Point::new(x as f32, y),
+                        cosmic::iced::Size::new(3., 1.),
+                        guide,
+                    );
+                }
+            }
+        }
+        let Some(last) = self.samples.back() else {
+            return vec![frame.into_geometry()];
+        };
+        let max = self
+            .samples
+            .iter()
+            .map(|s| {
+                if self.compact {
+                    s.down + s.up
+                } else {
+                    s.down.max(s.up)
+                }
+            })
+            .fold(1_f64, f64::max);
+        for (i, color) in traffic_colors(theme.theme_type.is_dark())
+            .into_iter()
+            .enumerate()
+        {
+            let point = |s: &Sample| {
+                let age = last.at.duration_since(s.at).as_secs_f32() / HISTORY.as_secs_f32();
+                let value = if self.compact {
+                    s.down + s.up
+                } else if i == 0 {
+                    s.down
+                } else {
+                    s.up
+                };
+                Point::new(
+                    inset + (1. - age) * (bounds.width - 2. * inset),
+                    bottom - (value / max) as f32 * (bottom - inset),
+                )
+            };
+            let first = point(&self.samples[0]);
+            let end = point(last);
+            let curve = |fill| {
+                Path::new(|p| {
+                    p.move_to(first);
+                    let mut prev = first;
+                    for next in self.samples.iter().skip(1).map(point) {
+                        let mid = (prev.x + next.x) * 0.5;
+                        p.bezier_curve_to(Point::new(mid, prev.y), Point::new(mid, next.y), next);
+                        prev = next;
+                    }
+                    if fill {
+                        p.line_to(Point::new(end.x, bottom));
+                        p.line_to(Point::new(first.x, bottom));
+                        p.close();
+                    }
+                })
+            };
+            if !self.compact {
+                frame.fill(&curve(true), Color { a: 0.10, ..color });
+                frame.fill(&Path::circle(end, 3.2), color);
+            }
+            frame.stroke(
+                &curve(false),
+                Stroke::default()
+                    .with_color(color)
+                    .with_width(if self.compact { 1.5 } else { 2. }),
             );
+            if self.compact {
+                break;
+            }
         }
 
         vec![frame.into_geometry()]
