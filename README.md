@@ -20,10 +20,6 @@
   </a>
 </p>
 
-## Screenshots
-
-![Internet Speed Monitor popup](screenshots/Screenshot_2027-01-01_10-39-47.png)
-
 ---
 
 ## Install
